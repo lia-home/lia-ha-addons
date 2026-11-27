@@ -25,11 +25,17 @@ class AuModule:
 
 
 @dataclasses.dataclass(frozen=True)
+class Web:
+    """Un appel web ou sa réponse (web.py) : une session d'appels web n'en porte pas d'autre."""
+    octets: bytes
+
+
+@dataclasses.dataclass(frozen=True)
 class Invalide:
     raison: str
 
 
-Recu = Union[Message, Fermeture, AuModule, Invalide]
+Recu = Union[Message, Fermeture, AuModule, Web, Invalide]
 
 
 class Session:
@@ -77,6 +83,8 @@ class Session:
             return Fermeture(tout.decode("utf-8", "replace"))
         if genre == Genre.AU_MODULE:
             return AuModule(tout)
+        if genre == Genre.WEB:
+            return Web(tout)
         return Message(tout)
 
     def _invalider(self, raison: str) -> Invalide:

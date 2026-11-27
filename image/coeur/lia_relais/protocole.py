@@ -43,6 +43,7 @@ class Genre(enum.IntEnum):
     FIN = 0x01
     FERMETURE = 0x02
     AU_MODULE = 0x03
+    WEB = 0x04  # un appel web et ses réponses (web.py, 15/11)
 
 
 def est_une_cle_publique(octets: bytes) -> bool:

@@ -16,7 +16,6 @@ Ce que l'add-on ajoute au cœur, comme l'intégration (lot 6) le fait dans HA :
 Le jeton de la maison n'est jamais écrit au journal ni dans l'entité.
 """
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -26,6 +25,7 @@ from typing import Dict, Tuple
 import aiohttp
 
 from lia_relais.cles import charger_ou_creer
+from lia_relais.entite import attributs_du_module
 from lia_relais.module import Module
 from lia_relais.reglages import url_ha, valider
 
@@ -34,6 +34,8 @@ JOURNAL = logging.getLogger("lia_addon")
 ENTITE = "binary_sensor.lia_acces_de_dehors"
 # Le nom de HA sur le réseau des add-ons : 127.0.0.1 serait le conteneur lui-même.
 HOTE_HA = "homeassistant"
+# La version de l'add-on, posée dans l'image à sa construction (`Dockerfile`, `--build-arg VERSION`).
+VERSION = os.environ.get("LIA_VERSION", "dev")
 
 
 def lire_options(chemin: str) -> Tuple[str, str]:
@@ -62,12 +64,12 @@ def url_ha_depuis_info(info: dict) -> Tuple[str, bool]:
 
 def etat_entite(connecte: bool, publique: bytes, erreurs: Dict[str, str], reglee: bool) -> dict:
     attributs = {
-        "friendly_name": "Lia — accès de dehors",
+        "friendly_name": "Lia Home",
         "device_class": "connectivity",
         "icon": "mdi:home-export-outline",
-        "cle_publique": publique.hex(),
-        "empreinte": hashlib.sha256(publique).hexdigest(),
         "reglee": reglee,
+        # La clé publique, `appels_web` et la version : les mêmes que l'intégration (`entite.py`).
+        **attributs_du_module(publique, VERSION),
     }
     if erreurs:
         attributs["erreurs"] = erreurs
@@ -83,6 +85,14 @@ class Superviseur:
         async with self._http.get(self._base + "/core/info", headers=self._entetes) as r:
             r.raise_for_status()
             return (await r.json())["data"]
+
+    async def mise_a_jour_auto(self) -> None:
+        """La mise à jour automatique du Supervisor, pour cet add-on (27/11) : chaque version publiée
+        s'installe seule, sans l'app. `/addons/self/options` est permis à tout add-on ; le Supervisor
+        attend un jour après la publication, puis met à jour (sauvegarde comprise)."""
+        async with self._http.post(self._base + "/addons/self/options", json={"auto_update": True},
+                                   headers=self._entetes) as r:
+            r.raise_for_status()
 
     async def poser_etat(self, etat: dict) -> None:
         async with self._http.post(self._base + "/core/api/states/" + ENTITE, json=etat,
@@ -121,6 +131,11 @@ async def tourner(*, donnees: str = "/data", superviseur: str = "http://supervis
 
     async with aiohttp.ClientSession() as http:
         sup = Superviseur(http, superviseur, jeton_superviseur)
+        try:
+            await sup.mise_a_jour_auto()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            # Jamais bloquant : redemandé au démarrage suivant ; l'app reste le recours.
+            JOURNAL.warning("mise à jour automatique non posée (%s)", type(e).__name__)
         module = None
         tache = None
         if reglee and not erreurs:
