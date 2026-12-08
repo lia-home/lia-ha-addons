@@ -31,11 +31,23 @@ class Web:
 
 
 @dataclasses.dataclass(frozen=True)
+class Matter:
+    """Un message du serveur Matter de la maison, ou pour lui (07/12) ; vide : l'ouverture de la session Matter."""
+    octets: bytes
+
+
+@dataclasses.dataclass(frozen=True)
+class Turn:
+    """Le relais vidéo (07/12) : la première, l'ouverture (JSON) ; ensuite, des octets du flux TURN sur TCP."""
+    octets: bytes
+
+
+@dataclasses.dataclass(frozen=True)
 class Invalide:
     raison: str
 
 
-Recu = Union[Message, Fermeture, AuModule, Web, Invalide]
+Recu = Union[Message, Fermeture, AuModule, Web, Matter, Turn, Invalide]
 
 
 class Session:
@@ -85,6 +97,10 @@ class Session:
             return AuModule(tout)
         if genre == Genre.WEB:
             return Web(tout)
+        if genre == Genre.MATTER:
+            return Matter(tout)
+        if genre == Genre.TURN:
+            return Turn(tout)
         return Message(tout)
 
     def _invalider(self, raison: str) -> Invalide:

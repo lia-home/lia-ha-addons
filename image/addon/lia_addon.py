@@ -34,6 +34,10 @@ JOURNAL = logging.getLogger("lia_addon")
 ENTITE = "binary_sensor.lia_acces_de_dehors"
 # Le nom de HA sur le réseau des add-ons : 127.0.0.1 serait le conteneur lui-même.
 HOTE_HA = "homeassistant"
+# LE SERVEUR MATTER DE LA MAISON (07/12) : l'add-on officiel « Matter Server » (`core_matter_server`), joint par
+# son nom sur le réseau des add-ons (le Supervisor nomme un add-on d'après son identifiant, « _ » devenus « - »),
+# comme l'intégration Matter de HA le joint. Absent : la session Matter ferme sur « matter injoignable ».
+URL_MATTER = "ws://core-matter-server:5580/ws"
 # La version de l'add-on, posée dans l'image à sa construction (`Dockerfile`, `--build-arg VERSION`).
 VERSION = os.environ.get("LIA_VERSION", "dev")
 
@@ -142,7 +146,8 @@ async def tourner(*, donnees: str = "/data", superviseur: str = "http://supervis
             adresse = await _attendre_ha(sup, attente_superviseur, arret)
             if adresse is not None:
                 url, tls = adresse
-                module = fabrique(relais=relais, jeton=jeton, url_ha=url, cle=cle, verifier_tls_ha=not tls)
+                module = fabrique(relais=relais, jeton=jeton, url_ha=url, cle=cle, verifier_tls_ha=not tls,
+                                  url_matter=URL_MATTER)
                 tache = asyncio.create_task(module.tourner())
                 JOURNAL.info("ligne vers le relais lancée ; HA : %s", url)
         try:

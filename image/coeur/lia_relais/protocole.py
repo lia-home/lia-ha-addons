@@ -44,6 +44,8 @@ class Genre(enum.IntEnum):
     FERMETURE = 0x02
     AU_MODULE = 0x03
     WEB = 0x04  # un appel web et ses réponses (web.py, 15/11)
+    MATTER = 0x05  # un message du serveur Matter de la maison, ou pour lui ; vide : l'ouverture (07/12)
+    TURN = 0x06  # le relais vidéo de la maison : l'ouverture (JSON), puis le flux TURN sur TCP (turn.py, 07/12)
 
 
 def est_une_cle_publique(octets: bytes) -> bool:

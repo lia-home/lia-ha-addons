@@ -23,25 +23,41 @@ scènes passent par l'API web de HA, pas par sa WebSocket. Le téléphone ouvre 
   GET, POST ou DELETE, sans redirection suivie, avec trois en-têtes au plus (`web.py`) ;
 - un appel web après un message pour HA, ou un message pour HA dans une session web, ferme la session.
 
-Le module ne mène qu'à `url_ha` : jamais vers un autre appareil du réseau. Il ne garde aucune clé
+LA SESSION MATTER (07/12) : la liaison Matter du téléphone passe par Lia Cloud quand il est dehors. Le
+téléphone l'ouvre par un PREMIER message de genre `MATTER`, vide (le serveur Matter parle le premier) :
+- la WebSocket de HA est quittée comme pour une session web ; le module ouvre la sienne vers le serveur
+  Matter de la maison (`url_matter` : le module Matter de HA OS, ou celui que l'intégration Matter de HA
+  utilise), jamais une adresse donnée par le téléphone ;
+- ensuite, chaque message `MATTER` est un message texte du serveur, dans un sens ou dans l'autre ;
+- sans serveur Matter connu, la session ferme sur « matter absent » ; serveur muet : « matter injoignable ».
+
+LA SESSION DU RELAIS VIDÉO (07/12) : dehors, le direct d'une caméra (WebRTC) ne passe pas en direct. Le téléphone
+ouvre une session par un PREMIER message de genre `TURN`, le JSON `{"v":1,"utilisateur":…,"secret":…}` (les
+identifiants qu'il a donnés à son lecteur vidéo) ; ensuite, chaque message `TURN` porte des octets du flux TURN sur
+TCP du lecteur, que le relais TURN de la maison (`turn.py`) sert. Ses pairs ne sont que des adresses du réseau de
+la maison (la caméra) : jamais Internet.
+
+Le module ne mène qu'à `url_ha` et `url_matter`, et ne relaie la vidéo qu'entre le téléphone et le réseau de la
+maison : jamais vers Internet. Il ne garde aucune clé
 de Home Assistant : c'est l'app qui envoie la sienne, dans la session. Il ne journalise jamais le
 contenu d'une session, seulement ce qui s'y passe (ouverte, refusée, fermée ; pour un appel web :
 ouvert, son code, fermé — jamais le chemin, les en-têtes ni le contenu).
 """
 import asyncio
+import json
 import logging
-from typing import Dict, Optional, Set
+from typing import Callable, Dict, Optional, Set, Union
 
 import aiohttp
 from aiohttp import WSMsgType
 from yarl import URL
 
-from . import controle, web
+from . import controle, turn, web
 from .autorisation import Autorisation, ToutAccepter
 from .cles import PaireDeCles
 from .poignee import PoigneeMaison, Premier
 from .protocole import MAX_MESSAGE, Genre
-from .session import AuModule, Message, Session, Web
+from .session import AuModule, Matter, Message, Session, Turn, Web
 
 JOURNAL = logging.getLogger("lia_relais")
 
@@ -54,18 +70,26 @@ DELAI_PREMIER_WEB = 1.0
 MAX_APPELS_WEB = 16
 # Pas de limite totale (un flux de caméra dure) ; 10 s pour joindre HA, 60 s sans un octet.
 DELAIS_WEB = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60)
+# Le serveur Matter : 10 s pour le joindre.
+DELAI_MATTER = 10.0
 
 
 class Module:
     def __init__(self, *, relais: str, jeton: str, url_ha: str, cle: PaireDeCles,
                  autorisation: Autorisation = ToutAccepter(), attente_max: float = 60.0,
-                 delai_poignee: float = 30.0, verifier_tls_ha: bool = True):
+                 delai_poignee: float = 30.0, verifier_tls_ha: bool = True,
+                 url_matter: Union[None, str, Callable[[], Optional[str]]] = None):
         # `verifier_tls_ha` : à False seulement quand HA sert en https sur 127.0.0.1 (lot 6) — son
         # certificat porte son nom de dehors, pas 127.0.0.1 ; la ligne ne quitte pas la machine.
         self._ssl_ha = None if verifier_tls_ha else False
         self._relais = relais.rstrip("/")
         self._jeton = jeton
         self._url_ha = url_ha
+        # Le relais vidéo (07/12) : remplaçable par les tests (des pairs sur la boucle locale).
+        self._fabrique_turn = turn.ServeurTurn
+        # Le serveur Matter de la maison (07/12) : une adresse, ou une fonction relue à chaque session (l'intégration
+        # Matter de HA peut naître après le module) ; None : pas de session Matter.
+        self._url_matter = url_matter
         self._cle = cle
         self._autorisation = autorisation
         self._attente_max = attente_max
@@ -206,6 +230,10 @@ class Module:
                 r = None
             if isinstance(r, Web):
                 await self._session_web(ws, session, premier, envoyer, r, id_session)
+            elif isinstance(r, Matter):
+                await self._session_matter(ws, session, premier, envoyer, id_session)
+            elif isinstance(r, Turn):
+                await self._session_turn(ws, session, envoyer, r, id_session)
             else:
                 await envoyer(Genre.FERMETURE, "ha injoignable".encode())
             return
@@ -232,8 +260,8 @@ class Module:
                     reponse = await self._autorisation.au_module(premier, r.octets)
                     if reponse is not None:
                         await envoyer(Genre.AU_MODULE, reponse)
-                elif isinstance(r, Web) and not transmis:
-                    bascule.append(r)  # session web : HA n'a rien reçu du téléphone, on la quitte
+                elif isinstance(r, (Web, Matter, Turn)) and not transmis:
+                    bascule.append(r)  # session web ou Matter : HA n'a rien reçu du téléphone, on la quitte
                     return
                 else:  # Fermeture, trame Invalide, ou un appel web après la liaison : on ferme.
                     return
@@ -256,7 +284,11 @@ class Module:
                 for t in taches:
                     t.cancel()
                 await asyncio.gather(*taches, return_exceptions=True)
-        if bascule:
+        if bascule and isinstance(bascule[0], Matter):
+            await self._session_matter(ws, session, premier, envoyer, id_session)
+        elif bascule and isinstance(bascule[0], Turn):
+            await self._session_turn(ws, session, envoyer, bascule[0], id_session)
+        elif bascule:
             await self._session_web(ws, session, premier, envoyer, bascule[0], id_session)
 
     async def _prochain(self, ws, session: Session):
@@ -278,6 +310,88 @@ class Module:
             reponse = await self._autorisation.au_module(premier, r.octets)
             if reponse is not None:
                 await envoyer(Genre.AU_MODULE, reponse)
+
+    async def _session_matter(self, ws, session: Session, premier: Premier, envoyer, id_session: str) -> None:
+        """Une session Matter : le serveur Matter de la maison, relayé message par message (07/12)."""
+        url = self._url_matter() if callable(self._url_matter) else self._url_matter
+        if not url:
+            JOURNAL.info("session %s : pas de serveur Matter", id_session)
+            await envoyer(Genre.FERMETURE, "matter absent".encode())
+            return
+        try:
+            matter = await asyncio.wait_for(self._http.ws_connect(url, max_msg_size=MAX_MESSAGE), DELAI_MATTER)
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
+            JOURNAL.info("session %s : serveur Matter injoignable", id_session)
+            await envoyer(Genre.FERMETURE, "matter injoignable".encode())
+            return
+        JOURNAL.info("session %s : session Matter ouverte", id_session)
+
+        async def vers_matter() -> None:
+            while True:
+                r = await self._prochain(ws, session)
+                if isinstance(r, Matter):
+                    if not r.octets:
+                        continue  # une ouverture de plus : rien pour le serveur
+                    try:
+                        await matter.send_str(r.octets.decode("utf-8"))
+                    except UnicodeDecodeError:
+                        await envoyer(Genre.FERMETURE, "message illisible".encode())
+                        return
+                elif isinstance(r, AuModule):
+                    reponse = await self._autorisation.au_module(premier, r.octets)
+                    if reponse is not None:
+                        await envoyer(Genre.AU_MODULE, reponse)
+                else:  # Fermeture, trame Invalide, un message d'un autre genre, ou la ligne tombée : on ferme.
+                    return
+
+        async def depuis_matter() -> None:
+            async for msg in matter:
+                if msg.type == WSMsgType.TEXT:
+                    await envoyer(Genre.MATTER, msg.data.encode())
+                elif msg.type == WSMsgType.BINARY:
+                    await envoyer(Genre.MATTER, msg.data)
+                else:
+                    break
+            await envoyer(Genre.FERMETURE, "matter fermé".encode())
+
+        async with matter:
+            taches = {asyncio.create_task(vers_matter()), asyncio.create_task(depuis_matter())}
+            try:
+                await asyncio.wait(taches, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for t in taches:
+                    t.cancel()
+                await asyncio.gather(*taches, return_exceptions=True)
+        JOURNAL.info("session %s : session Matter fermée", id_session)
+
+    async def _session_turn(self, ws, session: Session, envoyer, ouverture: Turn, id_session: str) -> None:
+        """Le relais vidéo de la maison pour le lecteur du téléphone (07/12), jusqu'à la fermeture."""
+        try:
+            o = json.loads(ouverture.octets.decode("utf-8"))
+            utilisateur, secret = o["utilisateur"], o["secret"]
+            if not (isinstance(utilisateur, str) and isinstance(secret, str) and utilisateur and len(secret) >= 16):
+                raise ValueError("identifiants")
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+            await envoyer(Genre.FERMETURE, "ouverture illisible".encode())
+            return
+        JOURNAL.info("session %s : relais vidéo ouvert", id_session)
+
+        async def vers_le_telephone(octets: bytes) -> None:
+            await envoyer(Genre.TURN, octets)
+
+        relais = self._fabrique_turn(utilisateur, secret, vers_le_telephone)
+        retour = asyncio.create_task(relais.vers_le_telephone())
+        try:
+            while True:
+                r = await self._prochain(ws, session)
+                if not isinstance(r, Turn):
+                    return  # Fermeture, trame Invalide, un autre genre, ou la ligne tombée : on ferme.
+                await relais.recevoir(r.octets)
+        finally:
+            retour.cancel()
+            await asyncio.gather(retour, return_exceptions=True)
+            relais.fermer()
+            JOURNAL.info("session %s : relais vidéo fermé", id_session)
 
     async def _session_web(self, ws, session: Session, premier: Premier, envoyer, r, id_session: str) -> None:
         """Une session d'appels web : plusieurs à la fois, chacun par son numéro, jusqu'à la fermeture."""

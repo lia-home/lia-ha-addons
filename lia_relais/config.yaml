@@ -3,7 +3,7 @@
 # `version` = l'étiquette de l'image : la monter à CHAQUE changement du code (le flux de publication
 # refuse de republier une version déjà publiée).
 name: Lia Home
-version: "0.3.0"
+version: "0.4.0"
 slug: lia_relais
 description: Connecte Home Assistant à l'application Lia Home, pour piloter la maison où que vous soyez.
 url: https://liahome.app
