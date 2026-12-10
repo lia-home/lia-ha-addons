@@ -11,7 +11,7 @@
 import ipaddress
 import re
 import urllib.parse
-from typing import Dict
+from typing import Dict, Iterable, Optional
 
 _JETON = re.compile(r"^[\x21-\x7e]{16,512}$")
 
@@ -63,3 +63,18 @@ def url_ha(port: int, tls: bool, hote: str = "127.0.0.1") -> str:
     le conteneur joint HA par ce nom sur le réseau des add-ons (lot 5).
     """
     return "%s://%s:%d/api/websocket" % ("wss" if tls else "ws", hote, port)
+
+
+# Le serveur Matter de la maison vu de HA (08/12) : le module « Matter Server » de HA OS, comme le serveur
+# d'une installation Container, tourne sur le réseau de l'hôte, comme HA lui-même.
+URL_MATTER_DE_L_HOTE = "ws://127.0.0.1:5580/ws"
+
+
+def url_matter(urls_des_entrees: Iterable[Optional[str]]) -> str:
+    """Le serveur Matter que joint l'intégration : celui de l'intégration Matter de HA s'il y en a un (son
+    `url`), sinon celui de l'hôte. Sans lui, une maison où Lia parle seule au serveur Matter (l'intégration
+    Matter de HA jamais configurée) fermait chaque session Matter de dehors sur « matter absent » (08/12)."""
+    for url in urls_des_entrees:
+        if isinstance(url, str) and url:
+            return url
+    return URL_MATTER_DE_L_HOTE
